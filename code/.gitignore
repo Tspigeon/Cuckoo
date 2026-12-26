@@ -1,0 +1,7 @@
+*.csv
+*.o
+ssd
+ex.out
+*.dat
+parameters_name.txt
+parameters_value.txt
