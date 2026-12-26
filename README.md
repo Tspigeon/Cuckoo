@@ -8,8 +8,6 @@ This repository contains the trace-driven RAID 5 simulator used to evaluate Cuck
 | --- | --- |
 | [`code/`](code/) | C simulator, headers, Makefile, and Python helpers |
 | [`code/page.parameters`](code/page.parameters) | SSD geometry, timing parameters, and DRAM capacity |
-| [`code/calculate_kc.py`](code/calculate_kc.py) | Fits the per-SSD relationship between cache size and hit rate |
-| [`code/adjust_c.py`](code/adjust_c.py) | Computes cache size adjustments using the queueing model |
 | [`trace/`](trace/) | Eight experimental I/O traces and two trace analysis scripts |
 
 The `.csv` traces contain whitespace-separated requests without a header. The first five fields are timestamp, device ID, starting logical sector, request size in sectors, and operation (`0` for write, `1` for read).
