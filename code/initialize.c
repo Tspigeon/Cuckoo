@@ -73,7 +73,6 @@ extern int freeFunc(HASH_NODE *pNode)
 struct ssd_info *initiation(struct ssd_info *ssd)
 {
 	unsigned int x = 0, y = 0, i = 0, j = 0, k = 0, l = 0, m = 0, t = 0, r = 0,p = 0, a = 0, s = 0;
-	unsigned int n = 0;
 	//errno_t err;
 	char buffer[300];
 	struct parameter_value *parameters;
@@ -84,46 +83,13 @@ struct ssd_info *initiation(struct ssd_info *ssd)
 	unsigned int lsn = 100000;
 	unsigned int ppn, full_page;
 	int sub_size = 4;
-    char str[20];
-    char temp[30];
-
     if(ssd->buffer_ratio == 0){
         ssd->buffer_ratio = 1;
     }
-    int capacity = 128/ssd->buffer_ratio;
-    snprintf(str,sizeof(str),"%d",capacity);
 
 	strncpy(ssd->parameterfilename,"page.parameters",16);
 	strncpy(ssd->outputfilename,"ex.out",7);
-
-    char tracename[30];
-    int count2 = 0;
-    int k2 = 0;
-
-
-    for (int i = 0 ; ssd->tracefilename[i] != '\0'; i++)
-    {
-        if (ssd->tracefilename[i] == '/') count2++;
-        else if (count2 == 5)
-        {
-            tracename[k2] = ssd->tracefilename[i];
-            k2++;
-        }
-    }
-
-
-    strncpy(temp,tracename,30);
-    temp[k2] = '\0';
-    size_t len = strlen(temp);
-    strncpy(ssd->statisticfilename,temp,len-4);
     strncpy(ssd->statisticfilename2,"statistic2.dat",15);
-    strncpy(temp, str, len - n);
-    strcat(ssd->statisticfilename,"-");
-    strcat(ssd->statisticfilename,str);
-    strcat(ssd->statisticfilename,".dat");
-    char full_path[256] = "./result/";
-    strcat(full_path, ssd->statisticfilename);
-    strcpy(ssd->statisticfilename, full_path);
 
 	//读取参数文件并将文件中的参数加载到ssd数据结构中
 	parameters=load_parameters(ssd->parameterfilename);
@@ -136,6 +102,19 @@ struct ssd_info *initiation(struct ssd_info *ssd)
 	alloc_assert(ssd->dram,"ssd->dram");
 	memset(ssd->dram,0,sizeof(struct dram_info));
 	initialize_dram(ssd);
+
+    /* Name the summary after the trace and the per-SSD cache size in MiB. */
+    const char *name = strrchr(ssd->tracefilename, '/');
+    name = name ? name + 1 : ssd->tracefilename;
+    const char *ext = strrchr(name, '.');
+    int stem_len = ext ? (int)(ext - name) : (int)strlen(name);
+    unsigned int cache_mib = ssd->dram->SSD1_capacity / (1024U * 1024U);
+    int written = snprintf(ssd->statisticfilename, sizeof ssd->statisticfilename,
+                           "./result/%.*s-%u.dat", stem_len, name, cache_mib);
+    if (stem_len == 0 || written < 0 || (size_t)written >= sizeof ssd->statisticfilename) {
+        fprintf(stderr, "Invalid or excessively long trace name: %s\n", name);
+        return NULL;
+    }
 
 	ssd->raidOutfile = fopen("raidOutfile","w");
 	ssd->gcCreateRequest = fopen("gcCreateRequest","w");

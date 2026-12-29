@@ -321,13 +321,20 @@ int  main(int argc, char* argv[])
 	//***************************************************
 	int sTIMES, speed_up;
 	printf("Read parameters to the main function.\n");
-	sscanf(argv[1], "%d", &speed_up);
-	sscanf(argv[2], "%s", (char*)(ssd->tracefilename));
-    sscanf(argv[3], "%d", &ssd->buffer_ratio);
+    if (argc != 4 || sscanf(argv[1], "%d", &speed_up) != 1 ||
+        strlen(argv[2]) >= sizeof ssd->tracefilename ||
+        sscanf(argv[3], "%d", &ssd->buffer_ratio) != 1 || ssd->buffer_ratio < 0) {
+        fprintf(stderr, "Usage: %s speed trace.csv cache_divisor\n", argv[0]);
+        free(ssd);
+        return EXIT_FAILURE;
+    }
+    strcpy(ssd->tracefilename, argv[2]);
 	printf("Running trace file: %s.\n", ssd->tracefilename);
 	
 	//*****************************************************
 	ssd=initiation(ssd);
+    if (!ssd)
+        return EXIT_FAILURE;
 	printf("Chip_channel: %d, %d\n", ssd->parameter->chip_channel[0],ssd->parameter->chip_num);
 
 	raid_init(ssd);//初始化raid

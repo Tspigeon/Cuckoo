@@ -20,7 +20,6 @@ Hao Luo         2011/01/01        2.0           Change               luohao13568
 #include "flash.h"
 #include "ssd.h"
 #include "hash.h"
-#include "cache_model.h"
 #include <time.h>
 #include <math.h>
 //#include "layer_weight.h"
@@ -5397,16 +5396,6 @@ double predict_hit_rate(struct ssd_info *ssd, int sub_ssd, double cache_size) {
 
 }
 
-static const char cache_measurements[] = "./result/dram_ratio.csv";
-
-static void cache_drives(struct ssd_info *ssd, tHash *drives[CACHE_DRIVES])
-{
-    drives[0] = ssd->dram->SSD1_buffer;
-    drives[1] = ssd->dram->SSD2_buffer;
-    drives[2] = ssd->dram->SSD3_buffer;
-    drives[3] = ssd->dram->SSD4_buffer;
-}
-
 //收集数据的函数
 void record_cr(struct ssd_info *ssd, int record_size){
     //重新开始统计, 虚拟缓存命中率以及请求到达时间lamdba
@@ -5415,9 +5404,9 @@ void record_cr(struct ssd_info *ssd, int record_size){
             ssd->dram->SSD1_buffer->buffer_sector_count+ssd->dram->SSD1_buffer->buffer_sector_count - 4 * (ssd->dram->SSD1_buffer->max_buffer_sector);
     if(ssd->circle_times >= 0){
         if (!ssd->dram_file) {
-            ssd->dram_file = fopen(cache_measurements, "w");
+            ssd->dram_file = fopen("./result/dram_ratio.csv", "w");
             if (!ssd->dram_file) {
-                perror(cache_measurements);
+                perror("./result/dram_ratio.csv");
                 ssd->circle_times = -2;
                 return;
             }
@@ -5438,18 +5427,23 @@ void record_cr(struct ssd_info *ssd, int record_size){
             }
             ssd->window_record++;
         }else{
-            tHash *drives[CACHE_DRIVES];
-            cache_drives(ssd, drives);
-            for (int iter = 0; iter < 16; ++iter) {
-                for (int i = 0; i < CACHE_DRIVES; ++i) {
-                    tHash *drive = drives[i];
-                    unsigned long writes = drive->range_write_hit[15] + drive->window_write_miss;
-                    if (!writes)
-                        continue; /* An idle SSD provides no hit rate for this window. */
-                    drive->dram_hit[iter] = (double)drive->range_write_hit[iter] / writes;
-                    fprintf(ssd->dram_file, "%d, %lf, %lf\n", i + 1, (iter + 1) / 16.0,
-                            drive->dram_hit[iter]);
-                }
+            for (int iter = 0; iter < 16; iter++) {
+                ssd->dram->SSD1_buffer->dram_hit[iter] = (double) ssd->dram->SSD1_buffer->range_write_hit[iter] /
+                                                         (ssd->dram->SSD1_buffer->range_write_hit[15] +
+                                                          ssd->dram->SSD1_buffer->window_write_miss);
+                fprintf(ssd->dram_file, "%d, %lf, %lf\n", 1, ((iter + 1) * 2/32.0), ssd->dram->SSD1_buffer->dram_hit[iter]);
+                ssd->dram->SSD2_buffer->dram_hit[iter] = (double) ssd->dram->SSD2_buffer->range_write_hit[iter] /
+                                                         (ssd->dram->SSD2_buffer->range_write_hit[15] +
+                                                          ssd->dram->SSD2_buffer->window_write_miss);
+                fprintf(ssd->dram_file, "%d, %lf, %lf\n", 2, ((iter + 1) * 2/32.0), ssd->dram->SSD2_buffer->dram_hit[iter]);
+                ssd->dram->SSD3_buffer->dram_hit[iter] = (double) ssd->dram->SSD3_buffer->range_write_hit[iter] /
+                                                         (ssd->dram->SSD3_buffer->range_write_hit[15] +
+                                                          ssd->dram->SSD3_buffer->window_write_miss);
+                fprintf(ssd->dram_file, "%d, %lf, %lf\n", 3, ((iter + 1) * 2/32.0), ssd->dram->SSD3_buffer->dram_hit[iter]);
+                ssd->dram->SSD4_buffer->dram_hit[iter] = (double) ssd->dram->SSD4_buffer->range_write_hit[iter] /
+                                                         (ssd->dram->SSD4_buffer->range_write_hit[15] +
+                                                          ssd->dram->SSD4_buffer->window_write_miss);
+                fprintf(ssd->dram_file, "%d, %lf, %lf\n", 4, ((iter + 1) * 2/32.0), ssd->dram->SSD4_buffer->dram_hit[iter]);
             }
             ssd->circle_times++;
             ssd->window_record = 0;
@@ -5527,7 +5521,7 @@ void record_lambda(struct ssd_info *ssd, int sub_ssd, struct sub_request *buffer
             printf("ssd error");
             abort();
     }
-    if(ssd->circle_times == -1 || (ssd->circle_times == -2 && ssd->window_fit == 32*1024)){
+    if(ssd->circle_times == -1 || (ssd->circle_times == -2 )){ //&& ssd->window_fit == 32*1024
         double lambda1 = ((double) ssd->dram->SSD1_buffer->num_req /
                                           (ssd->dram->SSD1_buffer->max_t - ssd->dram->SSD1_buffer->min_t)) /
                                          (1e-6);
@@ -5630,97 +5624,278 @@ double cal_I(struct ssd_info *ssd, int sub_ssd){
     }
 }
 
-static void fit_cache_curves(struct ssd_info *ssd)
-{
-    CacheCurve fit[CACHE_DRIVES];
-    if (cache_fit_csv(cache_measurements, "./result/ssd_params.json", fit)) {
-        fprintf(stderr, "Cache fit failed. Skipping cache adjustment.\n");
-        ssd->circle_times = -2;
-        return;
-    }
-    tHash *drives[CACHE_DRIVES];
-    cache_drives(ssd, drives);
-    for (int i = 0; i < CACHE_DRIVES; ++i) {
-        drives[i]->k = fit[i].k;
-        drives[i]->c = fit[i].c;
-        drives[i]->mae = fit[i].mae;
-    }
-}
-
-static void apply_cache_changes(struct ssd_info *ssd, tHash *drives[CACHE_DRIVES],
-                                const CacheChange changes[CACHE_DRIVES])
-{
-    ssd->adjust_SSD1 = ssd->adjust_SSD2 = ssd->adjust_SSD3 = -1;
-    ssd->dram->adjust_size = 0;
-    ssd->dram->adjust_total_size = 0;
-    for (int i = 0; i < CACHE_DRIVES; ++i) {
-        tHash *drive = drives[i];
-        /* Keep the simulator's half-step and 32 MiB / 16 KiB conversion. */
-        drive->adjust_r = changes[i].delta / 2.0;
-        drive->req_size = (int)(drive->adjust_r * 32 * 64);
-        drive->size += drive->adjust_r;
-        if (drive->adjust_r > 0) {
-            ssd->adjust_SSD1 = i;
-            ssd->dram->adjust_total_size = drive->req_size;
-        } else if (drive->adjust_r < 0) {
-            if (ssd->adjust_SSD2 == -1)
-                ssd->adjust_SSD2 = i;
-            else
-                ssd->adjust_SSD3 = i;
-        }
-    }
-    /* No feasible change means there is no replica work to schedule. */
-    ssd->adjust_info = ssd->adjust_SSD1 >= 0 && ssd->adjust_SSD2 >= 0 &&
-                       ssd->adjust_SSD3 >= 0 && ssd->dram->adjust_total_size > 0;
-}
-
-static void adjust_cache(struct ssd_info *ssd)
-{
-    const char *input = "./result/I.csv";
-    tHash *drives[CACHE_DRIVES];
-    cache_drives(ssd, drives);
-    double I[CACHE_DRIVES];
-    FILE *fp = fopen(input, "w");
-    if (!fp) {
-        perror(input);
-        ssd->circle_times = -2;
-        return;
-    }
-    for (int i = 0; i < CACHE_DRIVES; ++i) {
-        const tHash *drive = drives[i];
+int adjust_c(struct ssd_info *ssd, const char *filename){
+    double I[4] = {0, 0, 0, 0};
+    //input I metric
+    FILE *fp = fopen(filename, "w");
+    for(int i=0; i<4; i++){
         I[i] = cal_I(ssd, i);
-        fprintf(fp, "%lf, %lf, %lf, %lf, %lf\n", I[i], drive->k, drive->c,
-                drive->lambda, drive->size);
-    }
-    int failed = ferror(fp);
-    if (fclose(fp) || failed) {
-        fprintf(stderr, "Cannot write %s. Skipping cache adjustment.\n", input);
-        ssd->circle_times = -2;
-        return;
-    }
-
-    /* Keep the existing queue imbalance trigger before optimizing. */
-    double maxI = 0.0, min1I = I[0], min2I = I[0];
-    for (int i = 0; i < CACHE_DRIVES; ++i) {
-        if (maxI < I[i])
-            maxI = I[i];
-        if (I[i] < min1I) {
-            min2I = min1I;
-            min1I = I[i];
-        } else if (I[i] != min1I && I[i] < min2I) {
-            min2I = I[i];
+        if (!fp) {
+            printf("错误: 无法打开文件 %s\n", filename);
+        }
+        switch(i){
+            case 0:
+                fprintf(fp, "%lf, %lf, %lf, %lf, %lf\n", I[i], ssd->dram->SSD1_buffer->k, ssd->dram->SSD1_buffer->c, ssd->dram->SSD1_buffer->lambda, ssd->dram->SSD1_buffer->size);
+                break;
+            case 1:
+                fprintf(fp, "%lf, %lf, %lf, %lf, %lf\n", I[i], ssd->dram->SSD2_buffer->k, ssd->dram->SSD2_buffer->c, ssd->dram->SSD2_buffer->lambda, ssd->dram->SSD2_buffer->size);
+                break;
+            case 2:
+                fprintf(fp, "%lf, %lf, %lf, %lf, %lf\n", I[i], ssd->dram->SSD3_buffer->k, ssd->dram->SSD3_buffer->c, ssd->dram->SSD3_buffer->lambda, ssd->dram->SSD3_buffer->size);
+                break;
+            case 3:
+                fprintf(fp, "%lf, %lf, %lf, %lf, %lf\n", I[i], ssd->dram->SSD4_buffer->k, ssd->dram->SSD4_buffer->c, ssd->dram->SSD4_buffer->lambda, ssd->dram->SSD4_buffer->size);
+                break;
+            default:
+                abort();
+                break;
         }
     }
-    if (maxI <= 0 || !(min2I / maxI < 0.95))
-        return;
-
-    CacheChange changes[CACHE_DRIVES];
-    ssd->circle_times = -2;
-    if (cache_adjust_csv(input, "./result/I.json", changes)) {
-        fprintf(stderr, "Cache optimization failed. Keeping existing allocation.\n");
-        return;
+    fclose(fp);
+    double maxI = 0.0, min1I= I[0], min2I = I[0];
+    //判断是否可以开始调整 top1 and last2
+    for(int i=0; i<4; i++){
+        //max
+        if(maxI < I[i]){
+            maxI = I[i];
+        }
+        //倒数第二小
+        if (I[i] != min1I) {
+            if (I[i] < min1I) {
+                min2I = min1I;
+                min1I = I[i];
+            } else if(I[i] < min2I && I[i] != min1I) {
+                min2I = I[i];
+            }
+        }
     }
-    apply_cache_changes(ssd, drives, changes);
+    double flag = min2I / maxI;
+    if(flag < 0.95){ //加上时间窗口判断
+        return 0;
+    }else{
+        return 1;
+    }
+}
+
+// 解析JSON文件（直接解析简单格式）
+void parse_simple_json(struct ssd_info *ssd, const char *filename) {
+
+    FILE *fp = fopen(filename, "r");
+    if (!fp) {
+        printf("错误: 无法打开文件 %s\n", filename);
+    }
+
+    // 读取整个文件
+    fseek(fp, 0, SEEK_END);
+    long file_size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+
+    char *buffer = malloc(file_size + 1);
+    if (!buffer) {
+        fclose(fp);
+    }
+
+    fread(buffer, 1, file_size, fp);
+    buffer[file_size] = '\0';
+    fclose(fp);
+
+//    printf("JSON文件内容:\n%s\n", buffer);
+
+    // 查找SSD参数
+    int ssd_count = 1;
+    char *ptr = buffer;
+
+    while (ssd_count < 5) {
+        // 查找SSD编号
+        char *ssd_start = strchr(ptr, '"');
+        if (!ssd_start) break;
+
+        char *ssd_end = strchr(ssd_start + 1, '"');
+        if (!ssd_end) break;
+
+        // 提取SSD编号
+        int ssd_len = ssd_end - ssd_start - 1;
+
+        // 查找k参数
+        char *k_start = strstr(ssd_end, "\"k\":");
+        if (!k_start) break;
+
+        // 跳过可能的空格
+        char *k_value = k_start + 4;
+        while (*k_value == ' ') k_value++;
+
+        // 解析k值
+        switch (ssd_count){
+            case 1:
+                sscanf(k_value, "%lf", &ssd->dram->SSD1_buffer->k);
+                break;
+            case 2:
+                sscanf(k_value, "%lf", &ssd->dram->SSD2_buffer->k);
+                break;
+            case 3:
+                sscanf(k_value, "%lf", &ssd->dram->SSD3_buffer->k);
+                break;
+            case 4:
+                sscanf(k_value, "%lf", &ssd->dram->SSD4_buffer->k);
+                break;
+            default:
+                printf("ssd_buffer do not match!");
+                abort();
+                break;
+        }
+
+
+
+        // 查找c参数
+        char *c_start = strstr(k_value, "\"c\":");
+        if (!c_start) break;
+
+        // 跳过可能的空格
+        char *c_value = c_start + 4;
+        while (*c_value == ' ') c_value++;
+
+        // 解析c值
+        switch (ssd_count){
+            case 1:
+                sscanf(c_value, "%lf", &ssd->dram->SSD1_buffer->c);
+                break;
+            case 2:
+                sscanf(c_value, "%lf", &ssd->dram->SSD2_buffer->c);
+                break;
+            case 3:
+                sscanf(c_value, "%lf", &ssd->dram->SSD3_buffer->c);
+                break;
+            case 4:
+                sscanf(c_value, "%lf", &ssd->dram->SSD4_buffer->c);
+                break;
+            default:
+                printf("ssd_buffer do not match!");
+                abort();
+                break;
+        }
+
+		// 查找e参数
+		char *e_start = strstr(c_value, "\"e\":");
+		if (!e_start) break;
+
+		// 跳过可能的空格
+		char *e_value = e_start + 4;
+		while (*e_value == ' ') e_value++;
+
+		// 解析c值
+		switch (ssd_count){
+			case 1:
+				sscanf(e_value, "%lf", &ssd->dram->SSD1_buffer->mae);
+				break;
+			case 2:
+				sscanf(e_value, "%lf", &ssd->dram->SSD2_buffer->mae);
+				break;
+			case 3:
+				sscanf(e_value, "%lf", &ssd->dram->SSD3_buffer->mae);
+				break;
+			case 4:
+				sscanf(e_value, "%lf", &ssd->dram->SSD4_buffer->mae);
+				break;
+			default:
+				printf("ssd_buffer do not match!");
+				abort();
+				break;
+		}
+
+        ssd_count++;
+
+        // 移动到下一个位置
+        ptr = e_value + 1;
+    }
+
+    free(buffer);
+
+}
+
+int read_cache_size_from_json(struct ssd_info *ssd, const char *filename)
+{
+    FILE *fp = fopen(filename, "r");
+    if (!fp) {
+        perror("fopen");
+        return -1;
+    }
+
+    /* 读取整个文件 */
+    fseek(fp, 0, SEEK_END);
+    long len = ftell(fp);
+    rewind(fp);
+
+    char *buf = (char *)malloc(len + 1);
+    if (!buf) {
+        fclose(fp);
+        return -1;
+    }
+
+    fread(buf, 1, len, fp);
+    buf[len] = '\0';
+    fclose(fp);
+
+    for (int i = 0; i < 4; i++) {
+        char ssd_key[8];
+        snprintf(ssd_key, sizeof(ssd_key), "\"SSD%d\"", i + 1);
+
+        char *ssd_pos = strstr(buf, ssd_key);
+        if (!ssd_pos) goto error;
+
+        char *cache_pos = strstr(ssd_pos, "\"cache_size\"");
+        if (!cache_pos) goto error;
+
+        switch (i) {
+            case 0:
+                if (sscanf(cache_pos, "\"cache_size\"%*[^0-9.-]%lf", &ssd->dram->SSD1_buffer->adjust_r) != 1)
+                    goto error;
+                break;
+            case 1:
+                if (sscanf(cache_pos, "\"cache_size\"%*[^0-9.-]%lf", &ssd->dram->SSD2_buffer->adjust_r) != 1)
+                    goto error;
+                break;
+            case 2:
+                if (sscanf(cache_pos, "\"cache_size\"%*[^0-9.-]%lf", &ssd->dram->SSD3_buffer->adjust_r) != 1)
+                    goto error;
+                break;
+            case 3:
+                if (sscanf(cache_pos, "\"cache_size\"%*[^0-9.-]%lf", &ssd->dram->SSD4_buffer->adjust_r) != 1)
+                    goto error;
+                break;
+            default:
+                abort();
+                break;
+        }
+    }
+    if(ssd->dram->SSD1_buffer->adjust_r == 0 && ssd->dram->SSD2_buffer->adjust_r == 0){
+        return 1;
+    }
+    free(buf);
+    return 0;
+
+    error:
+    free(buf);
+    fprintf(stderr, "Failed to parse cache_size from JSON\n");
+    return -1;
+}
+
+// 调用Python脚本
+int call_python_script(const char *python_script,
+                       const char *input_csv,
+                       const char *output_json) {
+    char command[512];
+    snprintf(command, sizeof(command),
+             "python3 %s %s %s",
+             python_script, input_csv, output_json);
+
+
+    int ret = system(command);
+    if (ret != 0) {
+        fprintf(stderr, "Python脚本执行失败，返回码: %d\n", ret);
+        return 0;
+    }
+
+    return 1;
 }
 
 void insert_buffer(struct ssd_info *ssd,int sub_ssd,unsigned int lpn,int state,struct sub_request *sub,struct request *req,struct sub_request * buffer_sub,int first_write,int last_sub_pop)
@@ -5733,10 +5908,20 @@ void insert_buffer(struct ssd_info *ssd,int sub_ssd,unsigned int lpn,int state,s
         abort();
     }
 
-    if (ssd->circle_times >= 0) {
+    //start model construct 曲线拟合
+    if(ssd->circle_times >= 0) {
         record_cr(ssd, ssd->record_capacity);
-        if (ssd->circle_times == -1)
-            fit_cache_curves(ssd);
+        //执行完成最后一轮
+        if(ssd->circle_times == -1 && ssd->dram->SSD1_buffer->k == 0){
+            const char *python_script = "calculate_kc.py";
+            const char *input_csv = "./result/dram_ratio.csv";
+            const char *output_json = "./result/ssd_params.json";
+            if(call_python_script(python_script, input_csv, output_json)){
+                parse_simple_json(ssd, output_json);
+            }else{
+                printf("执行失败");
+            }
+        }
     }
 
     //window周期重算命中率和lambda
@@ -5747,8 +5932,95 @@ void insert_buffer(struct ssd_info *ssd,int sub_ssd,unsigned int lpn,int state,s
     }
     record_lambda(ssd, sub_ssd, buffer_sub);
 
-    if (ssd->circle_times == -1)
-        adjust_cache(ssd);
+    //拟合好曲线之后执行缓存调整 (ssd->circle_times == -2 && ssd->window_fit == 32*1024) ||
+    if((ssd->circle_times == -1 && ssd->dram->SSD1_buffer->k != 0)){ // && ssd->adjust_info == 0
+        const char *I_csv = "./result/I.csv";
+        if(adjust_c(ssd, I_csv) == 0){
+			//meta
+            ssd->adjust_info = 1;
+            //only_evict
+            //ssd->adjust_info = 2;
+            ssd->circle_times = -2;
+            if(call_python_script("adjust_c.py", "./result/I.csv", "./result/I.json")){
+                int64_t ssd1_re = ssd->dram->SSD1_buffer->total_time_service_sub / ssd->dram->SSD1_buffer->total_sub_count;
+                int64_t ssd2_re = ssd->dram->SSD2_buffer->total_time_service_sub / ssd->dram->SSD2_buffer->total_sub_count;
+                int64_t ssd3_re = ssd->dram->SSD3_buffer->total_time_service_sub / ssd->dram->SSD3_buffer->total_sub_count;
+                int64_t ssd4_re = ssd->dram->SSD4_buffer->total_time_service_sub / ssd->dram->SSD4_buffer->total_sub_count;
+                if(read_cache_size_from_json(ssd, "./result/I.json") == 0){
+                    //重置调整的ssd
+                    ssd->dram->adjust_total_size = 0; //reset adjust size
+                    //再次调整adjustr
+
+                    ssd->dram->SSD1_buffer->adjust_r = ssd->dram->SSD1_buffer->adjust_r/2;
+                    ssd->dram->SSD2_buffer->adjust_r = ssd->dram->SSD2_buffer->adjust_r/2;
+                    ssd->dram->SSD3_buffer->adjust_r = ssd->dram->SSD3_buffer->adjust_r/2;
+                    ssd->dram->SSD4_buffer->adjust_r = ssd->dram->SSD4_buffer->adjust_r/2;
+
+                    if(ssd->dram->SSD1_buffer->adjust_r != 0){
+                        ssd->dram->SSD1_buffer->req_size = ssd->dram->SSD1_buffer->adjust_r * 32 * 64;   // 64 = 1024/16
+                        //为0进行size调整
+                        ssd->dram->SSD1_buffer->size = ssd->dram->SSD1_buffer->size + ssd->dram->SSD1_buffer->adjust_r;
+                        if(ssd->dram->SSD1_buffer->adjust_r > 0){
+                            ssd->adjust_SSD1 = 0;
+                            ssd->dram->adjust_total_size = ssd->dram->SSD1_buffer->adjust_r * 32 * 64;
+                        }else{
+                            if(ssd->adjust_SSD2 == -1){
+                                ssd->adjust_SSD2 = 0;
+                            }else if(ssd->adjust_SSD3 == -1){
+                                ssd->adjust_SSD3 = 0;
+                            }
+                        }
+                    }
+                    if(ssd->dram->SSD2_buffer->adjust_r != 0){
+                        ssd->dram->SSD2_buffer->req_size = ssd->dram->SSD2_buffer->adjust_r * 32 * 64;
+                        ssd->dram->SSD2_buffer->size = ssd->dram->SSD2_buffer->size + ssd->dram->SSD2_buffer->adjust_r;
+                        if(ssd->dram->SSD2_buffer->adjust_r > 0){   //获得内存的SSD
+                            ssd->adjust_SSD1 = 1;
+                            ssd->dram->adjust_total_size = ssd->dram->SSD2_buffer->adjust_r * 32 * 64;
+                        }else{
+                            if(ssd->adjust_SSD2 == -1){
+                                ssd->adjust_SSD2 = 1;
+                            }else if(ssd->adjust_SSD3 == -1){
+                                ssd->adjust_SSD3 = 1;
+                            }
+                        }
+                    }
+                    if(ssd->dram->SSD3_buffer->adjust_r != 0){
+                        ssd->dram->SSD3_buffer->req_size = ssd->dram->SSD3_buffer->adjust_r * 32 * 64;
+                        ssd->dram->SSD3_buffer->size = ssd->dram->SSD3_buffer->size + ssd->dram->SSD3_buffer->adjust_r;
+                        if(ssd->dram->SSD3_buffer->adjust_r > 0){
+                            ssd->adjust_SSD1 = 2;
+                            ssd->dram->adjust_total_size = ssd->dram->SSD3_buffer->adjust_r * 32 * 64;
+                        }else{
+                            if(ssd->adjust_SSD2 == -1){
+                                ssd->adjust_SSD2 = 2;
+                            }else if(ssd->adjust_SSD3 == -1){
+                                ssd->adjust_SSD3 = 2;
+                            }
+                        }
+                    }
+                    if(ssd->dram->SSD4_buffer->adjust_r != 0){
+                        ssd->dram->SSD4_buffer->req_size = ssd->dram->SSD4_buffer->adjust_r * 32 * 64;
+                        ssd->dram->SSD4_buffer->size = ssd->dram->SSD4_buffer->size + ssd->dram->SSD4_buffer->adjust_r;
+                        if(ssd->dram->SSD4_buffer->adjust_r > 0){
+                            ssd->adjust_SSD1 = 3;
+                            ssd->dram->adjust_total_size = ssd->dram->SSD4_buffer->adjust_r * 32 * 64;
+                        }else{
+                            if(ssd->adjust_SSD1 == -1){
+                                ssd->adjust_SSD3 = 3;
+                            }else if(ssd->adjust_SSD3 == -1){
+                                ssd->adjust_SSD3 = 3;
+                            }
+                        }
+                    }
+                }
+            }else{
+                printf("执行失败");
+            }
+        }
+    }
+
+
 
     double p_hit = 0;
     double diff = 0;
@@ -7593,32 +7865,67 @@ struct ssd_info *process(struct ssd_info *ssd)
             //another ssd pop
             if(ssd->channel_head[i].subs_w_head == NULL && ssd->channel_head[i].subs_r_head == NULL && (i%4 == ssd->adjust_SSD2 || i % 4 == ssd->adjust_SSD3 || i % 4 == ssd->adjust_SSD1)){   //adjust to split th.
                 long free_size = 0;
+                //meta
                 double metric = 1e8;
+                //Cthr10
+                //double metric = 5e7;
+                //Cthr30
+                //double metric = 1e9;
+                //only cache
+                //double metric = 1e2;
                 i = i % 4;
                 switch (i) {
                     case 0:
                         free_size = (ssd->dram->SSD1_buffer->max_buffer_sector - ssd->dram->SSD1_buffer->buffer_sector_count) / 16;
+                        /** meta **/
                         if(free_size <= ssd->dram->dev1 * metric || free_size <= ssd->dram->dev2 * metric){
                             active_pop(ssd,i,ssd->processing_req,0);
                         }
+
+                        /** only evict
+                        if(free_size <= 0.01 * metric || free_size <= 0.01 * metric){
+                            active_pop(ssd,i,ssd->processing_req,0);
+                        }
+                        **/
                         break;
                     case 1:
                         free_size = (ssd->dram->SSD2_buffer->max_buffer_sector - ssd->dram->SSD2_buffer->buffer_sector_count) / 16;
+                        /** meta**/
                         if(free_size <= ssd->dram->dev1 * metric || free_size <= ssd->dram->dev2 * metric){
                             active_pop(ssd,i,ssd->processing_req,0);
                         }
+
+                        /** only evict
+                        if(free_size <= 0.01 * metric || free_size <= 0.01 * metric){
+                            active_pop(ssd,i,ssd->processing_req,0);
+                        }
+                        **/
                         break;
                     case 2:
                         free_size = (ssd->dram->SSD3_buffer->max_buffer_sector - ssd->dram->SSD3_buffer->buffer_sector_count) / 16;
+                        /** meta**/
                         if(free_size <= ssd->dram->dev1 * metric || free_size <= ssd->dram->dev2 * metric){
                             active_pop(ssd,i,ssd->processing_req,0);
                         }
+
+                        /** only evict
+                        if(free_size <= 0.01 * metric || free_size <= 0.01 * metric){
+                            active_pop(ssd,i,ssd->processing_req,0);
+                        }
+                        **/
                         break;
                     case 3:
                         free_size = (ssd->dram->SSD4_buffer->max_buffer_sector - ssd->dram->SSD4_buffer->buffer_sector_count) / 16;
+                        /** meta**/
                         if(free_size <= ssd->dram->dev1 * metric || free_size <= ssd->dram->dev2 * metric){
                             active_pop(ssd,i,ssd->processing_req,0);
                         }
+
+                        /** only evict
+                        if(free_size <= 0.01 * metric || free_size <= 0.01 * metric){
+                            active_pop(ssd,i,ssd->processing_req,0);
+                        }
+                        **/
                         break;
                 }
             }

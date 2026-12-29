@@ -1,56 +1,66 @@
 # Cuckoo — RAID 5 Queueing Simulator
 
-This repository contains the trace-driven RAID 5 simulator used to evaluate Cuckoo. The simulator replays block I/O requests, fits a cache hit rate model for each SSD, and uses estimated queue lengths to adjust cache allocation across four SSDs.
+This repository contains the trace-driven RAID 5 simulator used to evaluate Cuckoo. It replays block I/O requests across four SSDs and adjusts cache allocation based on cache hit rates and estimated queue lengths.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| [`code/`](code/) | C simulator, headers, Makefile, and optional batch replay script |
+| [`code/`](code/) | Simulator source code, headers, Makefile, and configuration files |
 | [`code/page.parameters`](code/page.parameters) | SSD geometry, timing parameters, and DRAM capacity |
-| [`code/cache_fit.c`](code/cache_fit.c) | Fits a hit rate curve for each SSD |
-| [`code/adjust_c.c`](code/adjust_c.c) | Computes cache size adjustments using the queueing model |
-| [`code/cache_model.c`](code/cache_model.c) | Reads measurements from CSV and writes model results to JSON |
-| [`code/model_cli.c`](code/model_cli.c) | Runs either model step on saved measurements |
+| [`code/auto_excute.py`](code/auto_excute.py) | Optional batch runner that rebuilds the simulator and replays a list of traces |
 | [`trace/`](trace/) | Eight experimental I/O traces and two trace analysis scripts |
 
 The `.csv` traces contain whitespace-separated requests without a header. The first five fields are timestamp, device ID, starting logical sector, request size in sectors, and operation (`0` for write, `1` for read).
 
 ## Quick start
 
-The simulator and both model steps use C and the standard math library (`libm`). Python is only needed for the optional batch replay and trace analysis scripts. On Ubuntu, install the build tools and Git if needed.
+### 1. Set up the environment
+
+Building `ssd` requires GCC, GNU Make, and the standard math library. **Trace replay also requires Python 3, NumPy, pandas, and SciPy.** Make sure `python3` is available on your `PATH`.
+
+On Ubuntu 22.04, install the build tools and Python 3.10 environment support.
 
 ```bash
-sudo apt install build-essential git
+sudo apt install build-essential git python3 python3-venv
 ```
 
-Clone the repository or start at the root of an existing checkout.
+Clone the repository if needed. If you have a local checkout, start at its root and skip the first two commands. The example pins the Python package versions for reproducibility.
 
 ```bash
 git clone https://github.com/912ssdlab/Cuckoo.git
 cd Cuckoo
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install numpy==2.2.6 pandas==2.3.3 scipy==1.15.3
+python3 -c "import numpy, pandas, scipy; print(numpy.__version__, pandas.__version__, scipy.__version__)"
 ```
 
-Build the simulator and replay `108.csv`. Run from `code/` so the simulator can find `page.parameters`. It calls the fitting and optimization functions directly during replay.
+### 2. Build the simulator
+
+From the repository root, build the C executable. Make creates `code/result/` if needed.
 
 ```bash
 cd code
-mkdir -p result
-make all
-./ssd 1 ./././../trace/108.csv 4
+make -B all
 ```
 
-The first argument is the replay setting. Use `1` for the supplied workloads. The last argument divides the configured DRAM capacity. With the default 128 MiB and a divisor of `4`, each SSD starts with a 32 MiB allocation.
+### 3. Replay one trace
 
-**Keep the `./././../trace/` prefix.** The current [filename parser](code/initialize.c) extracts the trace name after the fifth slash. The extra `./` segments let it find the correct name regardless of the checkout location. To replay another trace, change only the filename.
+Run from `code/` so that `ssd` can find `page.parameters`. Keep the virtual environment active during replay. If you open a new terminal in `code/`, run `source ../.venv/bin/activate` first.
+
+```bash
+./ssd 1 ../trace/108.csv 4
+```
+
+Use `1` for the first argument with the supplied workloads. The second argument is the trace path. The last argument divides the configured DRAM capacity. With the default 128 MiB of DRAM and a divisor of `4`, each SSD receives 32 MiB. The summary filename combines the trace name with the per-SSD cache size in MiB.
 
 ## Inspect the results
 
-A completed run prints `the simulation is completed!`. From `code/`, check the read and write latencies, cache hit rate, and per-SSD model output for the example.
+A completed run prints `the simulation is completed!`. From `code/`, inspect the read and write latencies and cache hit rate for the example.
 
 ```bash
 grep -E '^(read|write) request average response time:|^buffer hit rate:' result/108-32.dat
-cat result/ssd_params.json result/I.json
 ```
 
 | Output relative to `code/` | Contents |
@@ -60,31 +70,16 @@ cat result/ssd_params.json result/I.json
 | `result/dram_ratio.csv`, `result/ssd_params.json` | Cache measurements and fitted model parameters |
 | `result/I.csv`, `result/I.json` | Optimizer inputs, cache size changes, and estimated queue lengths |
 
-The JSON files are produced when replay reaches the corresponding modeling steps. If no blocks are erased, the `avg block` diagnostic can print `nan` because its denominator is zero.
-
-## Use saved measurements
-
-From `code/`, the standalone tool can repeat either step without replaying a trace. The commands below write separate output files so the original results are preserved.
-
-```bash
-make cache_model
-./cache_model fit result/dram_ratio.csv result/fit.json
-./cache_model adjust result/I.csv result/adjust.json
-```
-
-- `fit` reads headerless rows of `SSD ID, cache size, hit rate`. It fits `1 - exp(k * size^c)` by constrained least squares with `k <= 0` and `c >= 0`. The JSON field `e` is the mean absolute error.
-- `adjust` reads four headerless rows of `queue length, k, c, arrival rate, cache size` in SSD order. It uses bisection to minimize the relative queue length gap between the longest and second-shortest queues. Each of the two shortest queues gives up `x`, the longest gains `x`, and the fourth allocation stays fixed. The upper bound on `x` is `0.2`. If no feasible adjustment exists, the tool reports zero changes and the input queue lengths.
-
-The JSON field `cache_size` is a signed change. The simulator applies half of each reported change, as in the original replay logic. The native solvers can produce slightly different values from earlier SciPy results. To check the model functions independently, use `make test` in `code/`.
+Short or balanced workloads may leave one or both JSON files unchanged. Check their timestamps before using them to analyze the latest run.
 
 ## Replay all eight traces
 
-Run this Bash loop from `code/`. The simulator reuses `ex.out` and the model files between runs. Copy them after each replay if you need a separate record for each workload.
+Run this Bash loop from `code/` with the Python environment active. Each trace has its own summary file. Replays share `ex.out` and the model files, so copy them after each replay if you need a separate record for each workload.
 
 ```bash
-for trace in ./././../trace/*.csv; do
+for trace in ../trace/*.csv; do
     ./ssd 1 "$trace" 4 || break
 done
 ```
 
-The loop works with the bundled traces. To use [`auto_excute.py`](code/auto_excute.py) instead, update its `arg` list first. It contains machine-specific paths and references workloads outside this checkout.
+To use the optional [Python batch runner](code/auto_excute.py), replace the machine-specific `/home/pigeon/code/traces/` prefix in its `arg` list with `../trace/`. For example, use `["1", "../trace/108.csv", "4"]`. Then run `python3 auto_excute.py` from `code/`. The runner calls `make clean` and `make all` before replaying the list.

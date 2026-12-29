@@ -6,5 +6,4 @@ __pycache__/
 /code/gcIntervalFile
 /code/raidOutfile
 /code/result/**
-!/code/result/tail/
-!/code/result/tail/.gitkeep
+!/code/result/.gitkeep
