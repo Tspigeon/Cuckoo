@@ -1,6 +1,8 @@
 *.csv
 *.o
 ssd
+cache_model
+test_cache_model
 ex.out
 *.dat
 parameters_name.txt

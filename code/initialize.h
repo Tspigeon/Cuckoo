@@ -413,8 +413,6 @@ struct ssd_info{
 	FILE * statisticfile;
     //记录缓存变化和服务质量关系
     FILE * dram_file;
-    //record tail time
-    FILE * tailFile;
 
     struct parameter_value *parameter;   //SSD锟斤拷锟斤拷锟斤拷锟斤拷
 	struct dram_info *dram;

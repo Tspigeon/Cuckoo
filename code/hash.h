@@ -57,7 +57,7 @@ typedef struct buffer_info_Hash
 
     // 记录不同dram大小下的命中率
     double dram_hit[16];
-    //接收python参数
+    //缓存命中率曲线的拟合参数和平均绝对误差
     double k;
     double c;
     double mae;
